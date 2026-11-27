@@ -1,0 +1,1 @@
+{"dependencies":{"chrome-launcher":"1.2.2","lighthouse":"13.6.0"},"description":"R-6 dedicated-runner Lighthouse sweep for the editor prototype /dev/ shell. Versions pinned exactly to the prior sweeps (Lighthouse 13.6.0) so figures are same-instrument.","name":"r6-lighthouse-measure","private":true,"version":"1.0.0"}
