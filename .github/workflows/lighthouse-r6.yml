@@ -1,0 +1,149 @@
+# R-6 Lighthouse — dedicated-runner measure (editor prototype /dev/)
+#
+# PLACEMENT: this file goes to .github/workflows/lighthouse-r6.yml
+# in whichever repo Charles picks as host (see RUNBOOK.md,
+# "Placement — GAP-R6-01"). The other package files
+# (run_lighthouse_gha.mjs, summarize_r6.mjs, psi_check.mjs,
+# package.json) go at that repo's ROOT. The workflow checks out
+# only its own host repo — the target is measured over the live
+# network, never from checked-out files.
+#
+# MANUAL FIRE ONLY. There are deliberately no push, pull_request,
+# or schedule triggers: the sweep runs when Big Dog fires it on
+# Charles's authorization, and at no other time. Do not add
+# triggers without a new authorization.
+#
+# What it does: Lighthouse 13.6.0 (pinned — the exact version of
+# every prior R-6 sweep, so figures are same-instrument) against
+# the live /dev/ URL, 5 runs desktop + 5 runs mobile by default,
+# medians computed and shown in the job summary, ALL raw JSON +
+# HTML reports uploaded as workflow artifacts, and the runner's
+# self-description printed into the summary and the artifact so
+# the runner class is on the face of the evidence.
+#
+# Cost: $0. GitHub-hosted standard runners are free for public
+# repos; on a private repo the minutes draw on the account's
+# included free allowance (see RUNBOOK.md, GAP-R6-01).
+
+name: R-6 Lighthouse — dedicated-runner measure
+
+on:
+  workflow_dispatch:
+    inputs:
+      target_url:
+        description: "Live page to measure"
+        required: true
+        default: "https://bigdog-editor-prototype.pages.dev/dev/"
+        type: string
+      runs_per_form:
+        description: "Lighthouse runs per form factor (5 = the R-6 sweep shape)"
+        required: true
+        default: 5
+        type: number
+      run_psi:
+        description: "Also run the PageSpeed Insights corroboration job"
+        required: true
+        default: true
+        type: boolean
+
+permissions:
+  contents: read
+
+jobs:
+  lighthouse:
+    name: Lighthouse sweep (ubuntu-latest)
+    runs-on: ubuntu-latest
+    timeout-minutes: 90
+    env:
+      TARGET_URL: ${{ inputs.target_url }}
+      RUNS_PER_FORM: ${{ inputs.runs_per_form }}
+    steps:
+      - name: Check out the workflow repo (scripts only — target is live)
+        uses: actions/checkout@v4
+
+      - name: Set up Node
+        uses: actions/setup-node@v4
+        with:
+          node-version: "24"
+
+      - name: Runner self-description (goes into summary + artifact)
+        run: |
+          {
+            echo "=== R-6 runner self-description ==="
+            echo "date (UTC): $(date -u +%Y-%m-%dT%H:%M:%SZ)"
+            echo "github run id: ${{ github.run_id }} / attempt ${{ github.run_attempt }}"
+            echo "runner OS: $RUNNER_OS ($ImageOS $ImageVersion)"
+            echo "kernel: $(uname -srm)"
+            echo "cpus: $(nproc)"
+            lscpu | grep -E 'Model name|^CPU\(s\)|Thread|Core' || true
+            free -h | head -2
+            echo "node: $(node --version)"
+            echo "npm: $(npm --version)"
+            echo "chrome: $(google-chrome --version 2>/dev/null || echo 'google-chrome not on PATH')"
+            echo "target: $TARGET_URL"
+            echo "runs per form: $RUNS_PER_FORM"
+          } | tee runner-info.txt
+          {
+            echo "## R-6 runner self-description"
+            echo '```'
+            cat runner-info.txt
+            echo '```'
+          } >> "$GITHUB_STEP_SUMMARY"
+
+      - name: Install pinned Lighthouse
+        run: npm install --no-audit --no-fund
+
+      - name: Run the sweep (each run once — no retries, no re-rolls)
+        run: node run_lighthouse_gha.mjs
+
+      - name: Compute medians + write job summary
+        if: always()
+        run: node summarize_r6.mjs
+
+      - name: Upload raw reports + medians + runner info as artifacts
+        if: always()
+        uses: actions/upload-artifact@v4
+        with:
+          name: r6-lighthouse-${{ github.run_id }}
+          path: |
+            lhr/
+            medians.json
+            runner-info.txt
+          retention-days: 90
+          if-no-files-found: warn
+
+  psi:
+    name: PageSpeed Insights corroboration (optional)
+    if: ${{ inputs.run_psi }}
+    runs-on: ubuntu-latest
+    timeout-minutes: 45
+    # Corroboration only — a PSI failure or an exhausted keyless
+    # quota must never fail the run or cast doubt on the sweep.
+    continue-on-error: true
+    env:
+      TARGET_URL: ${{ inputs.target_url }}
+      PSI_CALLS: "5"
+      # OPTIONAL secret — never required. Without it the job runs
+      # keyless against the anonymous shared daily quota (found
+      # exhausted in the 2026-11-27 dry-check; see RUNBOOK.md).
+      PSI_API_KEY: ${{ secrets.PSI_API_KEY }}
+    steps:
+      - name: Check out the workflow repo
+        uses: actions/checkout@v4
+
+      - name: Set up Node
+        uses: actions/setup-node@v4
+        with:
+          node-version: "24"
+
+      - name: Run PSI corroboration (5 calls per strategy, median reported)
+        run: node psi_check.mjs
+
+      - name: Upload PSI raw responses
+        if: always()
+        uses: actions/upload-artifact@v4
+        with:
+          name: r6-psi-${{ github.run_id }}
+          path: psi/
+          retention-days: 90
+          if-no-files-found: warn
